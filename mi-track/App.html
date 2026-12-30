@@ -267,6 +267,56 @@ async function subirArchivo(input, tipo) {
   input.value = '';
 }
 
+/** Meses cuyos gastos en pantalla difieren de lo guardado. */
+function gastosSinGuardar() {
+  const cambios = [];
+  document.querySelectorAll('#tabla-meses tr').forEach(tr => {
+    const previo = state.datos.meses.find(m => m.cliente === state.cliente && m.periodo === tr.dataset.p) || {};
+    const m = { periodo: tr.dataset.p };
+    let cambio = false;
+    tr.querySelectorAll('[data-g]').forEach(i => {
+      m[i.dataset.g] = leerImporte(i);
+      if (Math.abs(m[i.dataset.g] - (Number(previo[i.dataset.g]) || 0)) > .005) cambio = true;
+    });
+    if (cambio) cambios.push(m);
+  });
+  return cambios;
+}
+
+/** Excel con la tabla mes a mes y, en otra hoja, el paso a Ganancias. Sin proyección. */
+function descargarExcel() {
+  const c = cliente(), an = anualDe(c, state.anio, false);
+  const aj = state.datos.ajustes.find(a => a.cliente === c.cliente && +a.ejercicio === state.anio) || {};
+  const n = v => Number(v) || 0;
+  const campos = ['ventasNeto', 'comprasNeto', ...GASTOS];
+  const listos = an.filas.filter(f => f.completo);
+  const suma = fn => listos.reduce((t, f) => t + n(fn(f)), 0);
+  const p = periodosEjercicio(state.anio, c.mesCierre);
+  const titulo = [[c.cliente], [`Ejercicio ${mesTxt(p[0])} a ${mesTxt(p[11])}`], []];
+  const tabla = [...titulo,
+    ['Mes', 'Ventas sin IVA', 'Compras sin IVA', 'Sueldos netos', 'F.931 y sindicato', 'IIBB', 'Tasas', 'Otros', 'Resultado', 'Caja'],
+    ...an.filas.map(f => [mesTxt(f.periodo),
+      ...campos.map((k, i) => f.m[k] == null ? (i < 2 ? 'falta' : 0) : n(f.m[k])),
+      f.completo ? f.resultado : '', f.completo ? f.caja : '']),
+    ['Meses completos', ...campos.map(k => suma(f => f.m[k])), suma(f => f.resultado), suma(f => f.caja)]];
+  const resumen = [...titulo, ['Concepto', 'Importe'],
+    [`Resultado de ${an.cargados} meses completos`, an.operativo], ['Variación de existencias', n(aj.existencias)],
+    ['Amortizaciones', -n(aj.amortizaciones)], ['Intereses y gastos bancarios', -n(aj.intereses)],
+    ['Otros resultados', n(aj.otrosResultados)], ['Resultado antes de impuesto', an.contable],
+    ['Ajustes impositivos', n(aj.ajusteImpositivo)],
+    ['Quebrantos usados', an.imponible - an.contable - n(aj.ajusteImpositivo)], ['Resultado impositivo', an.imponible],
+    ...(an.paga ? [['Ganancias estimado', an.impuesto]] : [])];
+  const wb = XLSX.utils.book_new();
+  [['Mes a mes', tabla, 16], ['Resumen', resumen, 34]].forEach(([nombre, filas, ancho]) => {
+    const h = XLSX.utils.aoa_to_sheet(filas);
+    Object.keys(h).forEach(k => { if (h[k].t === 'n') { h[k].v = Math.round(h[k].v * 100) / 100; h[k].z = '#,##0.00'; } });
+    h['!cols'] = filas[3].map((_, i) => ({ wch: i ? 17 : ancho }));
+    XLSX.utils.book_append_sheet(wb, h, nombre);
+  });
+  XLSX.writeFile(wb, `${c.cliente.replace(/[\\/:*?"<>|]/g, ' ')} - ${state.anio}.xlsx`);
+  avisar('Excel descargado.');
+}
+
 function iniciar() {
   $('cli-cierre').innerHTML = MESES.map((m, i) => `<option value="${i + 1}" ${i === 11 ? 'selected' : ''}>${m}</option>`).join('');
   document.querySelectorAll('.toggle-btn').forEach(b => { b.onclick = () => irA(b.dataset.vista); });
@@ -299,18 +349,12 @@ function iniciar() {
     });
   };
 
+  $('bajar-excel').onclick = e => accion(e.target, async () => {
+    if (gastosSinGuardar().length) throw new Error('Hay gastos sin guardar. Guardalos y volvé a descargar.');
+    descargarExcel();
+  });
   $('guardar-gastos').onclick = e => accion(e.target, async () => {
-    const cambios = [];
-    document.querySelectorAll('#tabla-meses tr').forEach(tr => {
-      const previo = state.datos.meses.find(m => m.cliente === state.cliente && m.periodo === tr.dataset.p) || {};
-      const m = { periodo: tr.dataset.p };
-      let cambio = false;
-      tr.querySelectorAll('[data-g]').forEach(i => {
-        m[i.dataset.g] = leerImporte(i);
-        if (Math.abs(m[i.dataset.g] - (Number(previo[i.dataset.g]) || 0)) > .005) cambio = true;
-      });
-      if (cambio) cambios.push(m);
-    });
+    const cambios = gastosSinGuardar();
     if (!cambios.length) { avisar('No hay cambios para guardar.'); return; }
     recibir(await servidor('guardarMeses', state.cliente, cambios));
     avisar('Gastos guardados.');
