@@ -264,9 +264,10 @@ function iniciar() {
     e.preventDefault();
     accion(e.submitter, async () => {
       recibir(await servidor('guardarCliente', { cliente: $('cli-nombre').value, tipo: $('cli-tipo').value, mesCierre: +$('cli-cierre').value }));
-      if (cliente()) elegirCliente(state.cliente);
+      const nuevo = state.datos.clientes.find(c => c.cliente.toLowerCase() === $('cli-nombre').value.trim().replace(/\s+/g, ' ').toLowerCase());
+      if (nuevo) elegirCliente(nuevo.cliente);
       $('cli-nombre').value = '';
-      avisar('Cliente guardado.');
+      avisar('Cliente guardado. Cargale los comprobantes en Anual.');
     });
   };
 
@@ -296,19 +297,6 @@ function iniciar() {
       avisar('Ajustes guardados.');
     });
   };
-
-  $('imp-buscar').onclick = e => accion(e.target, async () => {
-    const cs = await servidor('listarClientesAudiva', $('imp-link').value);
-    $('imp-lista').innerHTML = cs.map(c => `<label class="check" style="margin:8px 0"><input type="checkbox" value="${esc(c.cliente)}">
-      <span><b>${esc(c.cliente)}</b> · ${c.periodos.length} meses (${mesTxt(c.periodos[0])} a ${mesTxt(c.periodos[c.periodos.length - 1])}) · cargó ${esc(c.usuarios.join(', '))}</span></label>`).join('');
-    $('imp-traer').hidden = !cs.length;
-  });
-  $('imp-traer').onclick = e => accion(e.target, async () => {
-    const el = [...document.querySelectorAll('#imp-lista input:checked')].map(i => i.value);
-    if (!el.length) throw new Error('Elegí al menos un cliente.');
-    recibir(await servidor('importarDeAudiva', $('imp-link').value, el));
-    avisar('Clientes traídos. Revisá el tipo y el mes de cierre de cada uno.');
-  });
 
   servidor('obtenerTodo').then(recibir).catch(e => { $('cargando').textContent = 'No se pudo cargar: ' + e.message; });
 }

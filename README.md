@@ -1,7 +1,7 @@
 # Mi Track
 
 App personal de Google Apps Script: anual por cliente y simulador de honorarios.
-Es independiente de audIVA y audIVA Track, que no se modifican.
+Es independiente: usa su propia planilla y no lee datos de ninguna otra app.
 
 - `mi-track/`: los archivos de la app.
 - `tests/`: pruebas de las cuentas (`node --test tests/*.test.js`).

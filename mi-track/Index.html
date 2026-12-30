@@ -43,7 +43,7 @@
           <th class="num">Ventas sin IVA</th><th class="num">Resultado</th><th class="num">Caja</th><th class="num">Ganancias est.</th></tr></thead>
         <tbody id="tabla-clientes"></tbody>
       </table>
-      <div id="sin-clientes" class="empty-state" hidden>Todavía no hay clientes. Agregá uno o traelos de audIVA.</div>
+      <div id="sin-clientes" class="empty-state" hidden>Todavía no hay clientes. Agregá el primero acá abajo.</div>
     </div>
     <form class="panel" id="form-cliente">
       <h2>Agregar o modificar un cliente</h2>
@@ -54,16 +54,6 @@
         <button class="btn">Guardar cliente</button>
       </div>
     </form>
-    <details class="panel">
-      <summary>Traer clientes desde audIVA</summary>
-      <p>Copia los meses ya cargados en el histórico. La planilla de audIVA solo se lee, y no se pisa ningún mes que ya tengas acá.</p>
-      <div class="campos">
-        <label>Link de la planilla "audIVA - Histórico"<input id="imp-link" placeholder="https://docs.google.com/spreadsheets/d/…"></label>
-        <button class="btn sec" id="imp-buscar">Ver clientes</button>
-      </div>
-      <div id="imp-lista"></div>
-      <button class="btn" id="imp-traer" hidden>Traer los elegidos</button>
-    </details>
   </main>
 
   <!-- ── Anual ── -->

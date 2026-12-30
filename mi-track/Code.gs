@@ -1,9 +1,8 @@
 // ============================================================
 //  Code.gs — Mi Track: anual por cliente y simulador de honorarios
 //
-//  App personal, independiente de audIVA y audIVA Track.
-//  Guarda en su propia planilla, que se crea sola la primera vez.
-//  El histórico de audIVA solo se LEE, y solo al importar.
+//  App personal e independiente. Guarda en su propia planilla,
+//  que se crea sola la primera vez.
 //  Sin contraseñas: el acceso lo limita Google ("Solo yo").
 // ============================================================
 
@@ -148,82 +147,5 @@ function guardarAjustes(cliente, ejercicio, a) {
     const o = { cliente: cliente, ejercicio: Number(ejercicio) };
     HOJAS.Ajustes.slice(2).forEach(k => { o[k] = _numero_(a[k]) || 0; });
     _guardar_(ss, 'Ajustes', ['cliente', 'ejercicio'], [o]);
-  });
-}
-
-// ── Importación desde audIVA (solo lectura) ─────────────────
-
-function _historicoAudiva_(link) {
-  const m = String(link || '').match(/[-\w]{25,}/);
-  if (!m) throw new Error('Pegá el link de la planilla histórica de audIVA.');
-  const sh = SpreadsheetApp.openById(m[0]).getSheetByName('Histórico');
-  if (!sh) throw new Error('Esa planilla no tiene la pestaña "Histórico".');
-  const datos = sh.getDataRange().getValues();
-  const cab = datos.shift().map(String);
-  ['cliente', 'periodo', 'timestamp', 'factTotalV', 'dv_debito'].forEach(k => {
-    if (cab.indexOf(k) < 0) throw new Error('Al Histórico le falta la columna "' + k + '".');
-  });
-  // Si un mes está repetido vale la carga más reciente
-  const porClave = {};
-  datos.forEach(f => {
-    const o = {};
-    cab.forEach((k, i) => { o[k] = f[i]; });
-    o.cliente = String(o.cliente || '').trim();
-    o.periodo = String(o.periodo);
-    o.ts = o.timestamp instanceof Date ? o.timestamp.toISOString() : String(o.timestamp);
-    if (!o.cliente || !/^20\d{4}$/.test(o.periodo)) return;
-    const k = o.cliente.toLowerCase() + '|' + o.periodo;
-    if (!porClave[k] || o.ts > porClave[k].ts) porClave[k] = o;
-  });
-  return Object.keys(porClave).map(k => porClave[k]);
-}
-
-function listarClientesAudiva(link) {
-  const r = {};
-  _historicoAudiva_(link).forEach(o => {
-    const c = r[o.cliente] = r[o.cliente] || { cliente: o.cliente, periodos: [], usuarios: [] };
-    c.periodos.push(o.periodo);
-    const u = String(o.usuario || '');
-    if (u && c.usuarios.indexOf(u) < 0) c.usuarios.push(u);
-  });
-  return Object.keys(r).sort().map(k => {
-    r[k].periodos.sort();
-    return r[k];
-  });
-}
-
-/** Trae los clientes elegidos. No pisa meses que ya estén en Mi Track. */
-function importarDeAudiva(link, elegidos) {
-  const filas = _historicoAudiva_(link).filter(o => elegidos.indexOf(o.cliente) >= 0);
-  const n = v => Number(v) || 0;
-  return _conBloqueo_(ss => {
-    const clientes = {};
-    _leer_(ss, 'Clientes').forEach(c => { clientes[c.cliente.toLowerCase()] = c.cliente; });
-    const nuevos = [];
-    filas.forEach(o => {
-      const k = o.cliente.toLowerCase();
-      if (clientes[k]) return;
-      clientes[k] = o.cliente;
-      const t = o.cliente.match(/\b(SRL|SAS|SA|SH)\b/i);
-      nuevos.push({ cliente: o.cliente, tipo: t ? t[1].toUpperCase() : 'Persona humana', mesCierre: 12 });
-    });
-    _guardar_(ss, 'Clientes', ['cliente'], nuevos);
-
-    const ya = {};
-    _leer_(ss, 'Meses').forEach(m => { ya[m.cliente.toLowerCase() + '|' + m.periodo] = true; });
-    _guardar_(ss, 'Meses', ['cliente', 'periodo'], filas
-      .filter(o => !ya[o.cliente.toLowerCase() + '|' + o.periodo])
-      .map(o => {
-        const vt = n(o.factTotalV) - n(o.ncTotalV);
-        const ct = n(o.factTotalC) - n(o.ncTotalC);
-        return {
-          cliente: clientes[o.cliente.toLowerCase()], periodo: o.periodo,
-          ventasTotal: vt, ventasNeto: vt - n(o.dv_debito) + n(o.dv_restituirCF),
-          comprasTotal: ct, comprasNeto: ct - n(o.dc_credito) + n(o.dc_restituirDF),
-          sueldos: n(o.g_sueldos), cargas: n(o.g_f931) + n(o.g_sindicatos),
-          iibb: n(o.g_iibb) + n(o.g_iibbCM), tasas: n(o.g_tish), otros: n(o.g_otros),
-          origen: 'audIVA', actualizado: new Date().toISOString(),
-        };
-      }));
   });
 }
