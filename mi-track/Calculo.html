@@ -186,7 +186,16 @@ function resumirComprobantes(celdas, tipo) {
   const cCambio = col(c => c.startsWith('tipo') && c.includes('cambio'));
   const cIva = col(igual('total iva', 'iva', 'imp. iva', 'importe iva'));
   const cTotal = col(igual('imp. total', 'importe total', 'total'));
-  const cTrib = col(c => c.includes('otros tributos'));
+  // Dos formatos: "Mis Comprobantes" junta todo en Otros Tributos; el Libro IVA
+  // lo separa en columnas de percepciones, impuestos internos, municipales, etc.
+  const todas = op => cab.map((c, i) => op(c) ? i : -1).filter(i => i >= 0);
+  const aCuenta = todas(c => /percepci|^importe de per\./.test(c));
+  const otrosTrib = todas(c => /otros tributos|impuestos internos|impuestos municipales/.test(c));
+  // Ventas: ningún tributo es ingreso. Compras: las percepciones son pagos a
+  // cuenta (no costo); internos, municipales y otros sí son costo si vienen aparte.
+  const noVa = tipo === 'V' || !aCuenta.length ? [...aCuenta, ...otrosTrib] : aCuenta;
+  // En compras manda el crédito computable: el IVA que no se computa es costo
+  const cComputable = tipo === 'C' ? col(c => c.endsWith('dito fiscal computable')) : -1;
   if (cTotal < 0 || cIva < 0 || cTipo < 0) throw new Error('Al archivo le falta la columna de Tipo, IVA o Total.');
 
   const meses = {};
@@ -202,8 +211,8 @@ function resumirComprobantes(celdas, tipo) {
     const signo = NC.includes(cod) ? -1 : 1;
     const val = c => signo * tc * (signo < 0 ? Math.abs(aNumero(f[c])) : aNumero(f[c]));
     const total = val(cTotal);
-    const iva = tipo === 'C' && SIN_CREDITO.includes(cod) ? 0 : val(cIva);
-    const trib = cTrib >= 0 ? val(cTrib) : 0;
+    const iva = tipo === 'C' && SIN_CREDITO.includes(cod) ? 0 : val(cComputable >= 0 ? cComputable : cIva);
+    const trib = noVa.reduce((t, c) => t + val(c), 0);
     const m = meses[periodo] = meses[periodo] || { total: 0, neto: 0 };
     m.total += total;
     m.neto += total - iva - trib;

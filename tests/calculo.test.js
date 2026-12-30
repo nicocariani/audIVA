@@ -77,3 +77,19 @@ test('rechaza el archivo cruzado y lee importes argentinos', () => {
   assert.throws(() => M.resumirComprobantes([['Mis Comprobantes Recibidos'], cab, []], 'V'), /recibidos/);
   assert.equal(M.aNumero('1.234,56'), 1234.56); assert.equal(M.aNumero('1234.56'), 1234.56); assert.equal(M.aNumero('1.234.567'), 1234567);
 });
+
+const cabLibro = ['Fecha de Emisi\ufffdn', 'Tipo de Comprobante', 'Importe Total', 'Tipo de Cambio', 'Cr\ufffddito Fiscal Computable',
+  'Importe de Per. o Pagos a Cta. de Otros Imp. Nac.', 'Importe de Percepciones de Ingresos Brutos', 'Importe de Impuestos Municipales',
+  'Importe de Percepciones o Pagos a Cuenta de IVA', 'Importe de Impuestos Internos', 'Importe Otros Tributos', 'Total IVA'];
+test('Libro IVA: percepciones no son costo; internos y municipales sí', () => {
+  const r = M.resumirComprobantes([cabLibro,
+    ['2026-01-05', '1', '1361,00', '1,00', '210,00', '10,00', '20,00', '5,00', '30,00', '80,00', '6,00', '210,00'],
+    // NC con importes ya negativos
+    ['2026-01-06', '3', '-123,00', '1,00', '-21,00', '0', '-2,00', '0', '0', '0', '0', '-21,00']], 'C');
+  assert.equal(r.meses[0].comprasTotal, 1238);
+  assert.equal(r.meses[0].comprasNeto, 991); // 1000 + 5 + 80 + 6 − 100
+});
+test('Libro IVA: el IVA no computable es costo', () => {
+  const r = M.resumirComprobantes([cabLibro, ['2026-01-05', '1', '1210', '1', '105', '0', '0', '0', '0', '0', '0', '210']], 'C');
+  assert.equal(r.meses[0].comprasNeto, 1105);
+});
