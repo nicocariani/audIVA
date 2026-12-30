@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Mi Track</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <?!= include('Styles') ?>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="logo-title">Mi <span class="logo-iva">Track</span></div>
+      <div class="subtitle">Anual por cliente y honorarios</div>
+    </div>
+    <div class="header-right"><a id="link-planilla" target="_blank" rel="noopener" hidden>Ver planilla de datos</a></div>
+  </header>
+
+  <div class="vista-toggle">
+    <button class="toggle-btn activo" data-vista="clientes">Mis clientes</button>
+    <button class="toggle-btn" data-vista="anual">Anual</button>
+    <button class="toggle-btn" data-vista="honorarios">Honorarios</button>
+  </div>
+
+  <div id="cargando" class="loading"><span class="spinner"></span> Cargando…</div>
+
+  <!-- Barra compartida por Anual y Honorarios -->
+  <div class="cliente-bar" id="barra" hidden>
+    <label class="cliente-bar-label" for="sel-cliente">Cliente</label>
+    <select id="sel-cliente"></select>
+    <label class="cliente-bar-label" for="sel-ejercicio">Ejercicio</label>
+    <select id="sel-ejercicio"></select>
+    <label class="check"><input type="checkbox" id="chk-proyectar"> Proyectar meses que faltan</label>
+  </div>
+
+  <!-- ── Mis clientes ── -->
+  <main id="vista-clientes" class="vista" hidden>
+    <div class="tabla-card" style="margin-bottom:20px">
+      <div class="titulo">Último ejercicio con datos de cada cliente</div>
+      <table class="historial portfolio-tabla">
+        <thead><tr><th>Cliente</th><th>Tipo</th><th>Cierre</th><th class="num">Meses</th>
+          <th class="num">Ventas sin IVA</th><th class="num">Resultado</th><th class="num">Caja</th><th class="num">Ganancias est.</th></tr></thead>
+        <tbody id="tabla-clientes"></tbody>
+      </table>
+      <div id="sin-clientes" class="empty-state" hidden>Todavía no hay clientes. Agregá uno o traelos de audIVA.</div>
+    </div>
+    <form class="panel" id="form-cliente">
+      <h2>Agregar o modificar un cliente</h2>
+      <div class="campos">
+        <label>Nombre<input id="cli-nombre" required maxlength="120"></label>
+        <label>Tipo<select id="cli-tipo"><option>SRL</option><option>SA</option><option>SAS</option><option>SH</option><option>Persona humana</option></select></label>
+        <label>Mes de cierre<select id="cli-cierre"></select></label>
+        <button class="btn">Guardar cliente</button>
+      </div>
+    </form>
+    <details class="panel">
+      <summary>Traer clientes desde audIVA</summary>
+      <p>Copia los meses ya cargados en el histórico. La planilla de audIVA solo se lee, y no se pisa ningún mes que ya tengas acá.</p>
+      <div class="campos">
+        <label>Link de la planilla "audIVA - Histórico"<input id="imp-link" placeholder="https://docs.google.com/spreadsheets/d/…"></label>
+        <button class="btn sec" id="imp-buscar">Ver clientes</button>
+      </div>
+      <div id="imp-lista"></div>
+      <button class="btn" id="imp-traer" hidden>Traer los elegidos</button>
+    </details>
+  </main>
+
+  <!-- ── Anual ── -->
+  <main id="vista-anual" class="vista" hidden>
+    <div class="kpi-grid" id="kpis"></div>
+    <div class="alertas-box" id="alertas-box"><div class="titulo">Para revisar</div><div id="alertas"></div></div>
+    <div class="panel">
+      <h2>Cargar comprobantes de ARCA</h2>
+      <p>Excel o CSV de "Mis Comprobantes". Un archivo puede traer el año entero: se reparte por mes según la fecha de cada comprobante y reemplaza lo cargado en esos meses.</p>
+      <div class="campos">
+        <label>Emitidos (ventas)<input type="file" id="arch-V" accept=".xlsx,.xls,.csv"></label>
+        <label>Recibidos (compras)<input type="file" id="arch-C" accept=".xlsx,.xls,.csv"></label>
+      </div>
+    </div>
+    <div class="charts-grid">
+      <div class="chart-card"><div class="titulo">Resultado sin IVA y caja por mes</div><div class="chart-canvas-wrap"><canvas id="ch-meses"></canvas></div></div>
+      <div class="chart-card"><div class="titulo">Resultado acumulado</div><div class="chart-canvas-wrap"><canvas id="ch-acum"></canvas></div></div>
+    </div>
+    <div class="tabla-card" style="margin-bottom:20px">
+      <div class="titulo">Mes a mes</div>
+      <table class="historial">
+        <thead><tr><th>Mes</th><th class="num">Ventas sin IVA</th><th class="num">Compras sin IVA</th>
+          <th class="num">Sueldos netos</th><th class="num">F.931 y sindicato</th><th class="num">IIBB</th><th class="num">Tasas</th><th class="num">Otros</th>
+          <th class="num">Resultado</th><th class="num">Caja</th></tr></thead>
+        <tbody id="tabla-meses"></tbody><tfoot id="pie-meses"></tfoot>
+      </table>
+      <div class="acciones"><button class="btn" id="guardar-gastos">Guardar gastos</button>
+        <span class="campo">En "Otros" no repitas gastos que ya estén en las facturas de compra.</span></div>
+    </div>
+    <form class="panel" id="form-ajustes">
+      <h2>Ajustes del ejercicio</h2>
+      <p>Lo que no sale de las facturas. Sin esto, el resultado es una aproximación.</p>
+      <div class="campos">
+        <label>Variación de existencias (final − inicial)<input data-aj="existencias" inputmode="decimal"></label>
+        <label>Amortizaciones<input data-aj="amortizaciones" inputmode="decimal"></label>
+        <label>Intereses y gastos bancarios<input data-aj="intereses" inputmode="decimal"></label>
+        <label>Otros resultados (+/−)<input data-aj="otrosResultados" inputmode="decimal"></label>
+        <label>Ajustes impositivos (+/−)<input data-aj="ajusteImpositivo" inputmode="decimal"></label>
+        <label>Quebrantos anteriores<input data-aj="quebrantos" inputmode="decimal"></label>
+      </div>
+      <button class="btn">Guardar ajustes</button>
+    </form>
+  </main>
+
+  <!-- ── Honorarios ── -->
+  <main id="vista-honorarios" class="vista" hidden>
+    <div class="empty-state" id="hon-no" hidden></div>
+    <div id="hon-si">
+      <div class="panel">
+        <h2>Quién cobra y cuánto</h2>
+        <div class="campos" id="form-hon">
+          <label>Concepto<select id="h-modo"><option value="cargo">Honorario por cargo (director o socio gerente)</option><option value="servicio">Servicios profesionales</option></select></label>
+          <label>Importe total a evaluar<input id="h-importe" inputmode="decimal" value="0"></label>
+          <label>Cantidad de personas<input id="h-personas" type="number" min="1" max="20" value="1"></label>
+          <label>Ganancia ya sujeta a impuesto de cada uno<input id="h-rentas" inputmode="decimal" value="0"></label>
+          <label>Costo extra anual (autónomos, etc.)<input id="h-extra" inputmode="decimal" value="0"></label>
+          <label id="h-mono-l" hidden>Quien cobra es<select id="h-mono"><option value="">Responsable inscripto</option><option value="1">Monotributista</option></select></label>
+          <label class="check"><input type="checkbox" id="h-retira"> Si no, esa plata se retira como dividendos</label>
+        </div>
+        <p>"Ganancia ya sujeta a impuesto" es la de quien cobra, sin estos honorarios y después de deducciones personales. Si le sobran deducciones, ponela en negativo.</p>
+      </div>
+      <div class="panel"><h2>Resultado</h2><div class="veredicto" id="veredicto"></div><div class="kpi-grid" id="h-kpis" style="margin-bottom:0"></div></div>
+      <div class="chart-card" style="margin-bottom:20px"><div class="titulo">Ahorro neto según el importe de honorarios</div><div class="chart-canvas-wrap" style="height:280px"><canvas id="ch-hon"></canvas></div></div>
+      <details class="panel"><summary>Qué supone este cálculo</summary>
+        <p>Tope por cargo: el mayor entre 25% de la utilidad contable después de impuesto (sin restar los honorarios) y $12.500 por persona. Para deducirlos en el ejercicio deben asignarse individualmente antes del vencimiento de la declaración jurada de la sociedad.</p>
+        <p>El excedente sobre el tope se toma como no computable para quien cobra, siempre que la sociedad determine impuesto.</p>
+        <p>Los servicios se suponen reales, a valor de mercado y devengados en el ejercicio. El IVA se considera neutro.</p>
+        <p>Escala personal: art. 94, liquidación anual 2026. Un honorario asignado en 2027 tributa con la escala 2027 para quien lo cobra. No se calculan Bienes Personales, aportes ni retenciones.</p>
+      </details>
+    </div>
+  </main>
+</div>
+<div id="aviso" role="status" hidden></div>
+<?!= include('Calculo') ?>
+<?!= include('App') ?>
+</body>
+</html>

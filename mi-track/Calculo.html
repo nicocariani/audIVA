@@ -1,0 +1,229 @@
+<script>
+// ============================================================
+//  Calculo.html — Cuentas puras (sin pantalla)
+//  EDITAR AQUÍ cuando ARCA actualice las escalas.
+// ============================================================
+
+/** Sociedades: según el año en que INICIA el ejercicio. [desde, alícuota] */
+const ESCALA_SOCIEDADES = {
+  2025: [[0, .25], [101679575.26, .30], [1016795752.62, .35]],
+  2026: [[0, .25], [133514185.74, .30], [1335141857.38, .35]],
+};
+/** Personas humanas, art. 94, liquidación anual 2026. [desde, alícuota] */
+const ESCALA_PERSONAS = (() => {
+  const b = 2336953.69;
+  return [[0, .05], [b, .09], [b * 2, .12], [b * 3, .15], [b * 4.5, .19],
+          [b * 9, .23], [b * 13.5, .27], [b * 20.25, .31], [b * 30.375, .35]];
+})();
+const TOPE_FIJO_HONORARIOS = 12500;   // por persona, art. 91 LIG
+const TASA_DIVIDENDOS = .07;
+const GASTOS = ['sueldos', 'cargas', 'iibb', 'tasas', 'otros'];
+const PAGA_COMO_SOCIEDAD = ['SRL', 'SA', 'SAS'];
+
+function impuesto(base, escala) {
+  return escala.reduce((t, [desde, tasa], i) => {
+    const hasta = i + 1 < escala.length ? escala[i + 1][0] : Infinity;
+    return t + Math.max(0, Math.min(base, hasta) - desde) * tasa;
+  }, 0);
+}
+
+/** Los 12 períodos AAAAMM del ejercicio que cierra en `anio`. */
+function periodosEjercicio(anio, mesCierre) {
+  return Array.from({ length: 12 }, (_, i) => {
+    const m = mesCierre - 11 + i;
+    return m < 1 ? `${anio - 1}${String(m + 12).padStart(2, '0')}` : `${anio}${String(m).padStart(2, '0')}`;
+  });
+}
+
+function escalaSociedad(anio, mesCierre) {
+  const inicio = mesCierre === 12 ? anio : anio - 1;
+  const anios = Object.keys(ESCALA_SOCIEDADES).map(Number);
+  const usado = anios.includes(inicio) ? inicio : (inicio > Math.max(...anios) ? Math.max(...anios) : Math.min(...anios));
+  return { escala: ESCALA_SOCIEDADES[usado], usado, exacta: usado === inicio };
+}
+
+function cuentaMes(m) {
+  const n = v => Number(v) || 0;
+  const gastos = GASTOS.reduce((s, k) => s + n(m[k]), 0);
+  return {
+    gastos,
+    caja: n(m.ventasTotal) - n(m.comprasTotal) - gastos,
+    resultado: n(m.ventasNeto) - n(m.comprasNeto) - gastos,
+  };
+}
+
+/**
+ * Anual de un cliente. Con `proyectar`, los meses incompletos valen el
+ * promedio de los completos.
+ */
+function calcularAnual(cliente, anio, meses, ajustes, proyectar) {
+  const aj = ajustes || {}, n = v => Number(v) || 0;
+  const filas = periodosEjercicio(anio, cliente.mesCierre).map(periodo => {
+    const m = meses.find(x => x.cliente === cliente.cliente && x.periodo === periodo);
+    const completo = !!m && m.ventasTotal !== null && m.comprasTotal !== null;
+    return { periodo, m: m || {}, completo, ...cuentaMes(m || {}) };
+  });
+  const listos = filas.filter(f => f.completo);
+  const suma = k => listos.reduce((s, f) => s + f[k], 0);
+  const faltan = filas.filter(f => !f.completo).map(f => f.periodo);
+  const factor = proyectar && listos.length ? 12 / listos.length : 1;
+  const neto = k => listos.reduce((s, f) => s + n(f.m[k]), 0) * factor;
+
+  const operativo = suma('resultado') * factor;
+  const contable = operativo + n(aj.existencias) - n(aj.amortizaciones) - n(aj.intereses) + n(aj.otrosResultados);
+  const antesQuebranto = contable + n(aj.ajusteImpositivo);
+  const imponible = antesQuebranto - Math.min(n(aj.quebrantos), Math.max(0, antesQuebranto));
+  const esc = escalaSociedad(anio, cliente.mesCierre);
+  const paga = PAGA_COMO_SOCIEDAD.includes(cliente.tipo);
+  return {
+    filas, faltan, cargados: listos.length,
+    sinGastos: listos.filter(f => !f.gastos).map(f => f.periodo),
+    ventas: neto('ventasNeto'), compras: neto('comprasNeto'),
+    gastos: suma('gastos') * factor, caja: suma('caja') * factor,
+    operativo, contable, imponible, paga, esc,
+    impuesto: paga ? impuesto(imponible, esc.escala) : null,
+  };
+}
+
+/**
+ * Compara no facturar honorarios contra facturar `h`.
+ * modo 'cargo'    → director / socio gerente: con tope de deducción.
+ * modo 'servicio' → servicios reales: deducción completa.
+ * otrasRentas = ganancia ya sujeta a impuesto de quien cobra (negativa si
+ * le sobran deducciones personales).
+ */
+function simularHonorarios(an, p, h) {
+  const T = b => impuesto(b, an.esc.escala);
+  const t0 = T(an.imponible);
+  let deducible = h, tope = Infinity;
+  if (p.modo === 'cargo') {
+    // Circular: el tope es 25% de la utilidad después del impuesto, y el
+    // impuesto depende de lo deducido. Converge (cada vuelta achica 25%×35%).
+    deducible = 0;
+    for (let i = 0; i < 30; i++) {
+      const utilidad = an.contable - T(an.imponible - deducible);
+      tope = Math.max(.25 * utilidad, TOPE_FIJO_HONORARIOS * p.personas);
+      deducible = Math.min(h, Math.max(0, tope));
+    }
+  }
+  const t1 = T(an.imponible - deducible);
+  const ahorro = t0 - t1;
+  // El excedente no deducible no lo computa quien cobra si la sociedad paga impuesto
+  const gravado = p.modo === 'cargo' && t1 > 0 ? deducible : h;
+  const P = b => impuesto(b, ESCALA_PERSONAS);
+  const personal = p.monotributo ? 0
+    : (P(p.otrasRentas + gravado / p.personas) - P(p.otrasRentas)) * p.personas;
+  const costo = h > 0 ? personal + p.costoExtra : 0;
+  const dividendos = p.retira ? Math.max(0, h - ahorro) * TASA_DIVIDENDOS : 0;
+  return { h, deducible, tope, impuestoSin: t0, impuestoCon: t1, ahorro, personal, costo,
+           dividendos, neto: ahorro + dividendos - costo };
+}
+
+/** Recorre importes y devuelve la curva y el mejor punto. */
+function buscarOptimo(an, p) {
+  const max = Math.max(0, an.imponible, p.importe || 0);
+  if (!max) return { curva: [], mejor: null };
+  const curva = Array.from({ length: 401 }, (_, i) => simularHonorarios(an, p, max * i / 400));
+  // Desempate a favor del importe menor
+  const mejor = curva.reduce((a, b) => b.neto > a.neto + 1 ? b : a);
+  return { curva, mejor };
+}
+
+// ── Lectura de comprobantes de ARCA ─────────────────────────
+
+const NC = [3, 8, 13, 21, 38, 43, 44, 48, 53, 90, 110, 112, 113, 114, 203, 208, 213];
+/** B y C: el IVA no es crédito fiscal, todo el importe es costo. */
+const SIN_CREDITO = [6, 7, 8, 11, 12, 13, 206, 207, 208, 211, 212, 213];
+
+function aNumero(v) {
+  if (typeof v === 'number') return v;
+  let s = String(v === null || v === undefined ? '' : v).replace(/[$\s]/g, '');
+  if (!s) return 0;
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  else if ((s.match(/\./g) || []).length > 1) s = s.replace(/\./g, '');
+  const n = Number(s);
+  if (!isFinite(n)) throw new Error(`No entiendo el importe "${v}".`);
+  return n;
+}
+
+function aPeriodo(v) {
+  if (v instanceof Date) return `${v.getFullYear()}${String(v.getMonth() + 1).padStart(2, '0')}`;
+  if (typeof v === 'number') {
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 864e5);
+    return `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+  const s = String(v || '').trim();
+  let m = s.match(/^\d{1,2}[\/-](\d{1,2})[\/-](\d{4})/);
+  if (m) return m[2] + m[1].padStart(2, '0');
+  m = s.match(/^(\d{4})[\/-](\d{1,2})[\/-]\d{1,2}/);
+  return m ? m[1] + m[2].padStart(2, '0') : null;
+}
+
+/**
+ * Convierte la planilla (matriz de celdas) en totales por mes.
+ * Un solo archivo puede traer el año entero.
+ * @param {'V'|'C'} tipo ventas o compras
+ */
+function resumirComprobantes(celdas, tipo) {
+  const norm = s => String(s === null || s === undefined ? '' : s).toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  const iCab = celdas.slice(0, 15).findIndex(f =>
+    f.some(c => norm(c).startsWith('fecha')) && f.some(c => norm(c).startsWith('tipo')));
+  if (iCab < 0) throw new Error('No encuentro los encabezados (Fecha, Tipo). ¿Es el archivo de comprobantes de ARCA?');
+  const titulo = norm(celdas.slice(0, iCab).flat().join(' '));
+  if (tipo === 'V' && titulo.includes('recibidos')) throw new Error('Este archivo es de comprobantes recibidos (compras).');
+  if (tipo === 'C' && titulo.includes('emitidos')) throw new Error('Este archivo es de comprobantes emitidos (ventas).');
+
+  const cab = celdas[iCab].map(norm);
+  const col = (...ops) => {
+    for (const op of ops) { const i = cab.findIndex(op); if (i >= 0) return i; }
+    return -1;
+  };
+  const igual = (...xs) => c => xs.includes(c);
+  const cFecha = col(igual('fecha', 'fecha de emision', 'fecha emision'), c => c.startsWith('fecha'));
+  const cTipo = col(igual('tipo', 'tipo de comprobante', 'tipo comprobante'),
+                    c => c.startsWith('tipo') && !/cambio|doc/.test(c));
+  const cCambio = col(c => c.startsWith('tipo') && c.includes('cambio'));
+  const cIva = col(igual('total iva', 'iva', 'imp. iva', 'importe iva'));
+  const cTotal = col(igual('imp. total', 'importe total', 'total'));
+  const cTrib = col(c => c.includes('otros tributos'));
+  if (cTotal < 0 || cIva < 0 || cTipo < 0) throw new Error('Al archivo le falta la columna de Tipo, IVA o Total.');
+
+  const meses = {};
+  let cantidad = 0;
+  celdas.slice(iCab + 1).forEach((f, i) => {
+    if (!f.some(c => c !== '' && c !== null && c !== undefined)) return;
+    const cod = parseInt(f[cTipo], 10);
+    const periodo = aPeriodo(f[cFecha]);
+    if (!periodo && isNaN(cod)) return; // fila de totales
+    if (!periodo || isNaN(cod)) throw new Error(`Fila ${iCab + i + 2}: no entiendo la fecha o el tipo de comprobante.`);
+    const tc = cCambio >= 0 ? (aNumero(f[cCambio]) || 1) : 1;
+    // Mis Comprobantes trae las NC en positivo; abs evita restarlas dos veces
+    const signo = NC.includes(cod) ? -1 : 1;
+    const val = c => signo * tc * (signo < 0 ? Math.abs(aNumero(f[c])) : aNumero(f[c]));
+    const total = val(cTotal);
+    const iva = tipo === 'C' && SIN_CREDITO.includes(cod) ? 0 : val(cIva);
+    const trib = cTrib >= 0 ? val(cTrib) : 0;
+    const m = meses[periodo] = meses[periodo] || { total: 0, neto: 0 };
+    m.total += total;
+    m.neto += total - iva - trib;
+    cantidad++;
+  });
+  const ps = Object.keys(meses).sort();
+  if (!ps.length) throw new Error('El archivo no tiene comprobantes.');
+  // Un mes sin movimientos en el medio del archivo es cero, no "faltante"
+  for (let p = ps[0]; p < ps[ps.length - 1];) {
+    const a = +p.slice(0, 4), m = +p.slice(4);
+    p = m === 12 ? `${a + 1}01` : `${a}${String(m + 1).padStart(2, '0')}`;
+    meses[p] = meses[p] || { total: 0, neto: 0 };
+  }
+  const pref = tipo === 'V' ? 'ventas' : 'compras';
+  return {
+    cantidad,
+    meses: Object.keys(meses).sort().map(periodo => ({
+      periodo, [pref + 'Total']: Math.round(meses[periodo].total * 100) / 100,
+      [pref + 'Neto']: Math.round(meses[periodo].neto * 100) / 100, origen: 'ARCA',
+    })),
+  };
+}
+</script>

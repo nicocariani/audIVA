@@ -1,0 +1,316 @@
+<script>
+// ============================================================
+//  App.html — Pantalla. Las cuentas están en Calculo.html
+// ============================================================
+const $ = id => document.getElementById(id);
+const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+const state = { datos: null, vista: 'clientes', cliente: '', anio: 0, charts: {} };
+
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const pesos = n => (n < 0 ? '−$' : '$') + Math.abs(Math.round(n)).toLocaleString('es-AR');
+const corto = n => (n < 0 ? '−$' : '$') + (Math.abs(n) / 1e6).toLocaleString('es-AR', { maximumFractionDigits: 1 }) + 'M';
+const editable = n => n ? Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 }) : '';
+const mesTxt = p => `${MESES[+p.slice(4) - 1]} ${p.slice(0, 4)}`;
+const signo = n => n >= 0 ? 'green' : 'red';
+
+/** Lo tipeado a mano: "1.500.000" es un millón y medio, no 1,5. */
+function leerImporte(input) {
+  const s = input.value.replace(/[$\s]/g, '').replace('−', '-');
+  if (!s) return 0;
+  const n = Number(/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(s) || s.includes(',')
+    ? s.replace(/\./g, '').replace(',', '.') : s);
+  if (!isFinite(n)) { input.focus(); throw new Error(`"${input.value}" no es un importe válido.`); }
+  return n;
+}
+
+let relojAviso;
+function avisar(txt, error) {
+  $('aviso').textContent = txt;
+  $('aviso').className = error ? 'error' : '';
+  $('aviso').hidden = false;
+  clearTimeout(relojAviso);
+  relojAviso = setTimeout(() => { $('aviso').hidden = true; }, error ? 9000 : 4000);
+}
+
+const servidor = (fn, ...args) => new Promise((ok, mal) =>
+  google.script.run.withSuccessHandler(ok).withFailureHandler(mal)[fn](...args));
+
+/** Corre una acción con el botón bloqueado y muestra el error si falla. */
+async function accion(boton, fn) {
+  if (boton) boton.disabled = true;
+  try { await fn(); } catch (e) { avisar(e.message || String(e), true); } finally { if (boton) boton.disabled = false; }
+}
+
+// ── Estado ──────────────────────────────────────────────────
+
+function recibir(datos) {
+  state.datos = datos;
+  const cs = datos.clientes.sort((a, b) => a.cliente.localeCompare(b.cliente, 'es'));
+  if (!cs.some(c => c.cliente === state.cliente)) elegirCliente(cs.length ? cs[0].cliente : '');
+  $('link-planilla').href = datos.planillaUrl;
+  $('link-planilla').hidden = false;
+  $('cargando').hidden = true;
+  render();
+}
+
+const cliente = () => state.datos.clientes.find(c => c.cliente === state.cliente);
+
+/** Año de cierre del ejercicio al que pertenece un período. */
+const anioDe = (periodo, cierre) => +periodo.slice(0, 4) + (+periodo.slice(4) > cierre ? 1 : 0);
+
+function aniosDe(c) {
+  const hoy = new Date();
+  const actual = anioDe(`${hoy.getFullYear()}${String(hoy.getMonth() + 1).padStart(2, '0')}`, c.mesCierre);
+  const s = new Set([actual, actual - 1]);
+  state.datos.meses.filter(m => m.cliente === c.cliente).forEach(m => s.add(anioDe(m.periodo, c.mesCierre)));
+  return [...s].sort((a, b) => b - a);
+}
+
+function ultimoAnio(c) {
+  const ps = state.datos.meses.filter(m => m.cliente === c.cliente).map(m => m.periodo).sort();
+  return ps.length ? anioDe(ps[ps.length - 1], c.mesCierre) : aniosDe(c)[0];
+}
+
+function elegirCliente(nombre) {
+  state.cliente = nombre;
+  const c = cliente();
+  state.anio = c ? ultimoAnio(c) : 0;
+}
+
+function anualDe(c, anio, proyectar) {
+  const aj = state.datos.ajustes.find(a => a.cliente === c.cliente && +a.ejercicio === anio);
+  return calcularAnual(c, anio, state.datos.meses, aj, proyectar);
+}
+
+// ── Render ──────────────────────────────────────────────────
+
+function irA(vista) {
+  if (vista !== 'clientes' && !cliente()) { avisar('Primero agregá un cliente.', true); return; }
+  state.vista = vista;
+  render();
+}
+
+function render() {
+  document.querySelectorAll('.toggle-btn').forEach(b => {
+    b.classList.toggle('activo', b.dataset.vista === state.vista);
+    b.setAttribute('aria-pressed', b.dataset.vista === state.vista);
+  });
+  document.querySelectorAll('.vista').forEach(v => { v.hidden = v.id !== 'vista-' + state.vista; });
+  $('barra').hidden = state.vista === 'clientes';
+  if (state.vista === 'clientes') return renderClientes();
+
+  const c = cliente();
+  $('sel-cliente').innerHTML = state.datos.clientes.map(x =>
+    `<option ${x.cliente === c.cliente ? 'selected' : ''}>${esc(x.cliente)}</option>`).join('');
+  $('sel-ejercicio').innerHTML = aniosDe(c).map(a => {
+    const p = periodosEjercicio(a, c.mesCierre);
+    return `<option value="${a}" ${a === state.anio ? 'selected' : ''}>${mesTxt(p[0])} – ${mesTxt(p[11])}</option>`;
+  }).join('');
+  const an = anualDe(c, state.anio, $('chk-proyectar').checked);
+  state.vista === 'anual' ? renderAnual(c, an) : renderHonorarios(c, an);
+}
+
+function renderClientes() {
+  const cs = state.datos.clientes;
+  $('sin-clientes').hidden = cs.length > 0;
+  $('tabla-clientes').innerHTML = cs.map((c, i) => {
+    const an = anualDe(c, ultimoAnio(c), false);
+    const col = n => `<td class="num ${n >= 0 ? 'neg' : 'pos'}">${pesos(n)}</td>`;
+    return `<tr><td class="cliente-nombre"><button class="link" data-i="${i}">${esc(c.cliente)}</button></td>
+      <td>${esc(c.tipo)}</td><td>${MESES[c.mesCierre - 1]} ${ultimoAnio(c)}</td><td class="num">${an.cargados}/12</td>
+      <td class="num">${pesos(an.ventas)}</td>${col(an.contable)}${col(an.caja)}
+      <td class="num">${an.impuesto === null ? '—' : pesos(an.impuesto)}</td></tr>`;
+  }).join('');
+}
+
+const kpi = (rotulo, valor, detalle, clase) => `<div class="kpi-card ${clase || ''}"><div class="kpi-label">${rotulo}</div>
+  <div class="kpi-value ${clase || ''}">${valor}</div><div class="kpi-delta">${detalle || ''}</div></div>`;
+
+function alertasDe(c, an) {
+  const lista = ps => ps.map(mesTxt).join(', '), r = [];
+  if (an.faltan.length) r.push(['media', `Faltan ${an.faltan.length} meses`, `${lista(an.faltan)}. ${$('chk-proyectar').checked
+    ? 'Están estimados con el promedio de los cargados.' : 'No están sumados en el anual.'}`]);
+  if (an.sinGastos.length) r.push(['media', 'Meses sin gastos cargados', `${lista(an.sinGastos)}. El resultado puede estar inflado.`]);
+  if (an.cargados && an.caja > 0 && an.contable < 0) r.push(['alta', 'La caja da positiva, pero hay pérdida', 'La caja incluye el IVA. Para Ganancias mirá el resultado.']);
+  if (an.paga && !an.esc.exacta) r.push(['media', 'Escala de otro año', `No está cargada la escala de este ejercicio. Se usa la de ejercicios iniciados en ${an.esc.usado}.`]);
+  if (!an.paga) r.push(['baja', `${esc(c.tipo)}: no paga Ganancias como sociedad`, 'El resultado tributa en cabeza de la persona o de los socios.']);
+  return r;
+}
+
+function renderAnual(c, an) {
+  const suf = $('chk-proyectar').checked && an.faltan.length ? ' · proyectado' : '';
+  $('kpis').innerHTML =
+    kpi('Ventas sin IVA', pesos(an.ventas), `${an.cargados} de 12 meses${suf}`) +
+    kpi('Resultado antes de impuesto', pesos(an.contable), an.ventas ? `${(an.contable / an.ventas * 100).toLocaleString('es-AR', { maximumFractionDigits: 1 })}% de las ventas${suf}` : '', signo(an.contable)) +
+    kpi('Caja con IVA', pesos(an.caja), `Sin ajustes del ejercicio${suf}`, signo(an.caja)) +
+    kpi('Ganancias estimado', an.impuesto === null ? '—' : pesos(an.impuesto), an.impuesto === null ? 'Tributan los socios o la persona' : `Sobre ${pesos(an.imponible)}`);
+  const al = alertasDe(c, an);
+  $('alertas-box').hidden = !al.length;
+  $('alertas').innerHTML = al.map(([s, t, d]) => `<div class="alerta-chip ${s}"><div class="cuerpo"><div class="titulo-chip">${t}</div><div class="detalle">${d}</div></div></div>`).join('');
+
+  const imp = v => v === null || v === undefined ? '<td class="num dim">falta</td>' : `<td class="num">${pesos(v)}</td>`;
+  $('tabla-meses').innerHTML = an.filas.map(f => `<tr data-p="${f.periodo}" class="${f.completo ? '' : 'falta'}">
+    <td class="periodo">${mesTxt(f.periodo)}</td>${imp(f.m.ventasNeto)}${imp(f.m.comprasNeto)}
+    ${GASTOS.map(g => `<td class="num"><input class="celda" data-g="${g}" inputmode="decimal" aria-label="${g} ${mesTxt(f.periodo)}" value="${editable(f.m[g])}"></td>`).join('')}
+    ${f.completo ? `<td class="num ${f.resultado >= 0 ? 'neg' : 'pos'}">${pesos(f.resultado)}</td><td class="num ${f.caja >= 0 ? 'neg' : 'pos'}">${pesos(f.caja)}</td>` : '<td class="num dim">—</td><td class="num dim">—</td>'}</tr>`).join('');
+  const s = k => an.filas.filter(f => f.completo).reduce((t, f) => t + (Number(k in f ? f[k] : f.m[k]) || 0), 0);
+  $('pie-meses').innerHTML = `<tr><td>Meses completos</td>${['ventasNeto', 'comprasNeto', ...GASTOS, 'resultado', 'caja'].map(k => `<td class="num">${pesos(s(k))}</td>`).join('')}</tr>`;
+
+  const aj = state.datos.ajustes.find(a => a.cliente === c.cliente && +a.ejercicio === state.anio) || {};
+  document.querySelectorAll('[data-aj]').forEach(i => { i.value = editable(aj[i.dataset.aj]); });
+
+  const rot = an.filas.map(f => MESES[+f.periodo.slice(4) - 1]);
+  const v = k => an.filas.map(f => f.completo ? f[k] : null);
+  let ac = 0;
+  grafico('ch-meses', 'bar', rot, [
+    { label: 'Resultado sin IVA', data: v('resultado'), backgroundColor: '#0B1F3A' },
+    { label: 'Caja con IVA', data: v('caja'), backgroundColor: '#C9A65A' }]);
+  grafico('ch-acum', 'line', rot, [{ label: 'Resultado acumulado', borderColor: '#0B1F3A', backgroundColor: '#0B1F3A', spanGaps: true,
+    data: an.filas.map(f => f.completo ? (ac += f.resultado) : null) }]);
+}
+
+function grafico(id, type, labels, datasets, extra) {
+  if (state.charts[id]) state.charts[id].destroy();
+  state.charts[id] = new Chart($(id), {
+    type, data: { labels, datasets },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { display: datasets.length > 1, position: 'bottom' },
+        tooltip: { callbacks: { label: x => `${x.dataset.label}: ${pesos(x.parsed.y)}` } } },
+      scales: { x: { grid: { display: false }, ...(extra || {}) }, y: { ticks: { callback: corto } } },
+    },
+  });
+}
+
+function renderHonorarios(c, an) {
+  $('hon-si').hidden = !an.paga || !an.cargados;
+  $('hon-no').hidden = an.paga && an.cargados > 0;
+  if (!an.paga) { $('hon-no').textContent = `${c.cliente} figura como ${c.tipo}: no paga Ganancias como sociedad, así que los honorarios a los socios no le bajan ese impuesto.`; return; }
+  if (!an.cargados) { $('hon-no').textContent = 'Este ejercicio no tiene meses completos. Cargá ventas y compras en Anual.'; return; }
+
+  const servicio = $('h-modo').value === 'servicio';
+  $('h-mono-l').hidden = !servicio;
+  let p;
+  try {
+    p = {
+      modo: $('h-modo').value, importe: Math.max(0, leerImporte($('h-importe'))),
+      personas: Math.max(1, Math.round(+$('h-personas').value) || 1),
+      otrasRentas: leerImporte($('h-rentas')), costoExtra: Math.max(0, leerImporte($('h-extra'))),
+      monotributo: servicio && !!$('h-mono').value, retira: $('h-retira').checked,
+    };
+  } catch (e) { $('veredicto').textContent = e.message; $('h-kpis').innerHTML = ''; return; }
+
+  const { curva, mejor } = buscarOptimo(an, p);
+  const s = simularHonorarios(an, p, p.importe);
+  const base = an.faltan.length ? ($('chk-proyectar').checked ? ` Se proyectaron ${an.faltan.length} meses.` : ` Ojo: faltan ${an.faltan.length} meses, es un anual parcial.`) : '';
+  $('veredicto').textContent = (an.imponible <= 0
+    ? 'No conviene por impuesto: el ejercicio no tiene ganancia imponible, así que no hay nada que bajar.'
+    : !mejor || mejor.neto <= 1
+      ? 'No conviene por impuesto: lo que paga quien cobra supera lo que ahorra la empresa.'
+      : `Conviene. El mejor importe es cerca de ${pesos(mejor.h)}, con un ahorro neto de ${pesos(mejor.neto)}.`)
+    + (p.importe > 0 && an.imponible > 0 ? ` Con ${pesos(p.importe)}, ${s.neto >= 0 ? 'el ahorro neto es' : 'se pierde'} ${pesos(Math.abs(s.neto))}.` : '') + base;
+  $('h-kpis').innerHTML = p.importe > 0
+    ? kpi('Ahorro de la empresa', pesos(s.ahorro), `Ganancias: ${pesos(s.impuestoSin)} → ${pesos(s.impuestoCon)}`) +
+      kpi('Deducible', pesos(s.deducible), s.deducible < s.h - 1 ? `${pesos(s.h - s.deducible)} excede el tope` : 'El importe entra completo') +
+      kpi('Costo de quien cobra', pesos(s.costo), `Ganancias ${pesos(s.personal)} + costo extra`) +
+      kpi('Ahorro neto', pesos(s.neto), p.retira ? `Incluye ${pesos(s.dividendos)} de dividendos evitados` : 'Empresa y persona juntas', signo(s.neto))
+    : kpi('Ganancias sin honorarios', pesos(s.impuestoSin), `Sobre ${pesos(an.imponible)}`);
+  grafico('ch-hon', 'line', curva.map(x => corto(x.h)), [{ label: 'Ahorro neto', data: curva.map(x => x.neto),
+    borderColor: '#0B1F3A', backgroundColor: '#0B1F3A', pointRadius: 0, borderWidth: 2 }], { ticks: { maxTicksLimit: 9 } });
+}
+
+// ── Acciones ────────────────────────────────────────────────
+
+async function subirArchivo(input, tipo) {
+  const archivo = input.files[0];
+  if (!archivo) return;
+  const nombre = state.cliente;
+  await accion(input, async () => {
+    // raw en CSV: evita que se interpreten mal los decimales con coma
+    const wb = XLSX.read(await archivo.arrayBuffer(), { type: 'array', raw: /\.csv$/i.test(archivo.name) });
+    const celdas = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '', raw: true });
+    const r = resumirComprobantes(celdas, tipo);
+    const campo = tipo === 'V' ? 'ventasTotal' : 'comprasTotal';
+    const pisa = r.meses.filter(m => state.datos.meses.some(x => x.cliente === nombre && x.periodo === m.periodo && x[campo] !== null));
+    const rango = `${mesTxt(r.meses[0].periodo)} a ${mesTxt(r.meses[r.meses.length - 1].periodo)}`;
+    if (pisa.length && !confirm(`El archivo trae ${r.cantidad} comprobantes (${rango}). Se van a reemplazar ${tipo === 'V' ? 'las ventas' : 'las compras'} de: ${pisa.map(m => mesTxt(m.periodo)).join(', ')}. ¿Seguimos?`)) return;
+    recibir(await servidor('guardarMeses', nombre, r.meses));
+    avisar(`${r.cantidad} comprobantes cargados: ${rango}.`);
+  });
+  input.value = '';
+}
+
+function iniciar() {
+  $('cli-cierre').innerHTML = MESES.map((m, i) => `<option value="${i + 1}" ${i === 11 ? 'selected' : ''}>${m}</option>`).join('');
+  document.querySelectorAll('.toggle-btn').forEach(b => { b.onclick = () => irA(b.dataset.vista); });
+  $('sel-cliente').onchange = e => { elegirCliente(e.target.value); render(); };
+  $('sel-ejercicio').onchange = e => { state.anio = +e.target.value; render(); };
+  $('chk-proyectar').onchange = render;
+  $('form-hon').oninput = render;
+  $('arch-V').onchange = e => subirArchivo(e.target, 'V');
+  $('arch-C').onchange = e => subirArchivo(e.target, 'C');
+
+  $('tabla-clientes').onclick = e => {
+    const b = e.target.closest('[data-i]');
+    if (!b) return;
+    const c = state.datos.clientes[+b.dataset.i];
+    elegirCliente(c.cliente);
+    // Deja el formulario listo por si hay que corregir tipo o cierre
+    $('cli-nombre').value = c.cliente; $('cli-tipo').value = c.tipo; $('cli-cierre').value = c.mesCierre;
+    irA('anual');
+  };
+
+  $('form-cliente').onsubmit = e => {
+    e.preventDefault();
+    accion(e.submitter, async () => {
+      recibir(await servidor('guardarCliente', { cliente: $('cli-nombre').value, tipo: $('cli-tipo').value, mesCierre: +$('cli-cierre').value }));
+      if (cliente()) elegirCliente(state.cliente);
+      $('cli-nombre').value = '';
+      avisar('Cliente guardado.');
+    });
+  };
+
+  $('guardar-gastos').onclick = e => accion(e.target, async () => {
+    const cambios = [];
+    document.querySelectorAll('#tabla-meses tr').forEach(tr => {
+      const previo = state.datos.meses.find(m => m.cliente === state.cliente && m.periodo === tr.dataset.p) || {};
+      const m = { periodo: tr.dataset.p };
+      let cambio = false;
+      tr.querySelectorAll('[data-g]').forEach(i => {
+        m[i.dataset.g] = leerImporte(i);
+        if (Math.abs(m[i.dataset.g] - (Number(previo[i.dataset.g]) || 0)) > .005) cambio = true;
+      });
+      if (cambio) cambios.push(m);
+    });
+    if (!cambios.length) { avisar('No hay cambios para guardar.'); return; }
+    recibir(await servidor('guardarMeses', state.cliente, cambios));
+    avisar('Gastos guardados.');
+  });
+
+  $('form-ajustes').onsubmit = e => {
+    e.preventDefault();
+    accion(e.submitter, async () => {
+      const a = {};
+      document.querySelectorAll('[data-aj]').forEach(i => { a[i.dataset.aj] = leerImporte(i); });
+      recibir(await servidor('guardarAjustes', state.cliente, state.anio, a));
+      avisar('Ajustes guardados.');
+    });
+  };
+
+  $('imp-buscar').onclick = e => accion(e.target, async () => {
+    const cs = await servidor('listarClientesAudiva', $('imp-link').value);
+    $('imp-lista').innerHTML = cs.map(c => `<label class="check" style="margin:8px 0"><input type="checkbox" value="${esc(c.cliente)}">
+      <span><b>${esc(c.cliente)}</b> · ${c.periodos.length} meses (${mesTxt(c.periodos[0])} a ${mesTxt(c.periodos[c.periodos.length - 1])}) · cargó ${esc(c.usuarios.join(', '))}</span></label>`).join('');
+    $('imp-traer').hidden = !cs.length;
+  });
+  $('imp-traer').onclick = e => accion(e.target, async () => {
+    const el = [...document.querySelectorAll('#imp-lista input:checked')].map(i => i.value);
+    if (!el.length) throw new Error('Elegí al menos un cliente.');
+    recibir(await servidor('importarDeAudiva', $('imp-link').value, el));
+    avisar('Clientes traídos. Revisá el tipo y el mes de cierre de cada uno.');
+  });
+
+  servidor('obtenerTodo').then(recibir).catch(e => { $('cargando').textContent = 'No se pudo cargar: ' + e.message; });
+}
+document.addEventListener('DOMContentLoaded', iniciar);
+</script>

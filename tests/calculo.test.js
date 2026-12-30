@@ -1,0 +1,79 @@
+// node --test tests/*.test.js   (datos inventados)
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs'), vm = require('vm'), path = require('path');
+const src = fs.readFileSync(path.join(__dirname, '../mi-track/Calculo.html'), 'utf8').replace(/<\/?script>/g, '');
+const M = vm.runInNewContext(src + ';({ESCALA_PERSONAS,ESCALA_SOCIEDADES,impuesto,periodosEjercicio,calcularAnual,simularHonorarios,buscarOptimo,resumirComprobantes,aNumero})', { Date });
+const cerca = (a, b, tol = 1) => assert.ok(Math.abs(a - b) <= tol, `${a} ≠ ${b}`);
+
+test('escalas: montos fijos publicados', () => {
+  const p = b => M.impuesto(b, M.ESCALA_PERSONAS);
+  cerca(p(2336953.69), 116847.68); cerca(p(2336953.69 * 2), 327173.52);
+  cerca(p(47323312.22), 9809363.10); cerca(p(70984968.25), 17144476.49);
+  const s = M.ESCALA_SOCIEDADES;
+  cerca(M.impuesto(133514185.74, s[2026]), 33378546.43); cerca(M.impuesto(1335141857.38, s[2026]), 393866847.93);
+  cerca(M.impuesto(1016795752.62, s[2025]), 299954747.02);
+});
+
+test('ejercicio con cierre en junio cruza el año', () => {
+  const p = M.periodosEjercicio(2027, 6);
+  assert.equal(p[0], '202607'); assert.equal(p[11], '202706'); assert.equal(p.length, 12);
+  assert.equal(M.periodosEjercicio(2026, 12)[0], '202601');
+});
+
+const cli = { cliente: 'X', tipo: 'SRL', mesCierre: 12 };
+const mes = (periodo, v, c, g) => ({ cliente: 'X', periodo, ventasTotal: v * 1.21, ventasNeto: v, comprasTotal: c * 1.21, comprasNeto: c, sueldos: g });
+
+test('anual: no suma meses incompletos y proyecta con el promedio', () => {
+  const ms = [mes('202601', 1000, 400, 100), mes('202602', 1000, 600, 100), { ...mes('202603', 9999, 0, 0), comprasTotal: null }];
+  const a = M.calcularAnual(cli, 2026, ms, null, false);
+  assert.equal(a.cargados, 2); assert.equal(a.faltan.length, 10);
+  cerca(a.contable, 800, .01); cerca(M.calcularAnual(cli, 2026, ms, null, true).contable, 4800, .01);
+});
+
+test('quebranto no genera pérdida extra', () => {
+  const a = M.calcularAnual(cli, 2026, [mes('202601', 1000, 400, 0)], { quebrantos: 5000 }, false);
+  assert.equal(a.imponible, 0); assert.equal(a.impuesto, 0);
+});
+
+const base = { modo: 'cargo', personas: 1, otrasRentas: 0, costoExtra: 0, monotributo: false, retira: false };
+const an = r => M.calcularAnual(cli, 2026, [mes('202601', r, 0, 0)], null, false);
+
+test('honorario por cargo: cumple la ecuación del tope', () => {
+  const s = M.simularHonorarios(an(100e6), base, 90e6);
+  cerca(s.deducible, .25 * (100e6 - s.impuestoCon));   // cierre circular
+  cerca(s.deducible, 20e6);                            // a mano: .25(75+.25D) = 18,75/(1-.0625)
+  cerca(s.ahorro, 5e6);
+});
+
+test('dentro del tope: ahorro = 25% y persona paga por escala', () => {
+  const s = M.simularHonorarios(an(100e6), base, 10e6);
+  assert.equal(s.deducible, 10e6); cerca(s.ahorro, 2.5e6);
+  cerca(s.neto, 2.5e6 - M.impuesto(10e6, M.ESCALA_PERSONAS));
+});
+
+test('quien ya está en 35% no conviene; con pérdida tampoco', () => {
+  assert.equal(M.buscarOptimo(an(100e6), { ...base, otrasRentas: 80e6 }).mejor.h, 0);
+  assert.equal(M.buscarOptimo(an(-5e6), base).mejor, null);
+});
+
+const cab = ['Fecha', 'Tipo', 'Tipo Cambio', 'Tipo Doc. Receptor', 'Otros Tributos', 'IVA', 'Imp. Total'];
+test('comprobantes: reparte por mes, resta NC, convierte moneda', () => {
+  const r = M.resumirComprobantes([['Mis Comprobantes Emitidos - CUIT 0'], cab,
+    ['05/01/2026', '1 - Factura A', 1, 80, 0, 210, 1210],
+    ['20/01/2026', '3 - Nota de Crédito A', 1, 80, 0, 21, 121],
+    ['01/03/2026', '1 - Factura A', 1000, 80, 0, 21, 121],
+  ], 'V');
+  assert.equal(r.cantidad, 3);
+  // JSON: los arrays vienen de otro contexto de vm
+  assert.equal(JSON.stringify(r.meses.map(m => [m.periodo, m.ventasTotal, m.ventasNeto])),
+    '[["202601",1089,900],["202602",0,0],["202603",121000,100000]]');
+});
+test('compras: percepciones fuera del costo; B sin crédito', () => {
+  const r = M.resumirComprobantes([['Recibidos'], cab, ['2026-01-05', '1', 1, 80, 30, 210, 1240], ['2026-01-05', '6', 1, 80, 0, 21, 121]], 'C');
+  assert.equal(r.meses[0].comprasNeto, 1121);
+});
+test('rechaza el archivo cruzado y lee importes argentinos', () => {
+  assert.throws(() => M.resumirComprobantes([['Mis Comprobantes Recibidos'], cab, []], 'V'), /recibidos/);
+  assert.equal(M.aNumero('1.234,56'), 1234.56); assert.equal(M.aNumero('1234.56'), 1234.56); assert.equal(M.aNumero('1.234.567'), 1234567);
+});
