@@ -156,6 +156,8 @@ function renderAnual(c, an) {
   const s = k => an.filas.filter(f => f.completo).reduce((t, f) => t + (Number(k in f ? f[k] : f.m[k]) || 0), 0);
   $('pie-meses').innerHTML = `<tr><td>Meses completos</td>${['ventasNeto', 'comprasNeto', ...GASTOS, 'resultado', 'caja'].map(k => `<td class="num">${pesos(s(k))}</td>`).join('')}</tr>`;
 
+  renderControl(an);
+
   const aj = state.datos.ajustes.find(a => a.cliente === c.cliente && +a.ejercicio === state.anio) || {};
   document.querySelectorAll('[data-aj]').forEach(i => { i.value = editable(aj[i.dataset.aj]); });
 
@@ -167,6 +169,29 @@ function renderAnual(c, an) {
     { label: 'Caja con IVA', data: v('caja'), backgroundColor: '#C9A65A' }]);
   grafico('ch-acum', 'line', rot, [{ label: 'Resultado acumulado', borderColor: '#0B1F3A', backgroundColor: '#0B1F3A', spanGaps: true,
     data: an.filas.map(f => f.completo ? (ac += f.resultado) : null) }]);
+}
+
+function renderControl(an) {
+  const con = an.filas.filter(f => f.m.ventasTotal != null || f.m.comprasTotal != null);
+  const previo = state.mesControl;
+  const elegido = con.find(f => f.periodo === previo) || con[con.length - 1];
+  $('ctl-mes').innerHTML = con.map(f => `<option value="${f.periodo}" ${f === elegido ? 'selected' : ''}>${mesTxt(f.periodo)}</option>`).join('');
+  const c2 = n => (n < 0 ? '−$' : '$') + Math.abs(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fila = (t, n, fuerte) => `<tr><td class="${fuerte ? 'periodo' : ''}" style="white-space:normal;font-family:inherit">${fuerte ? `<b>${t}</b>` : t}</td><td class="num">${fuerte ? `<b>${c2(n)}</b>` : c2(n)}</td></tr>`;
+  const bloque = (tipo, titulo, credito) => {
+    const m = elegido.m, d = m['detalle' + tipo], neto = tipo === 'V' ? m.ventasNeto : m.comprasNeto;
+    if (neto == null) return `<div class="empty-state">${titulo}: falta cargar el archivo.</div>`;
+    if (!d) return `<div class="empty-state">${titulo}: ${neto === 0 ? 'sin comprobantes en el mes.' : 'volvé a subir el archivo para ver el desglose.'}</div>`;
+    return `<div style="overflow-x:auto"><table class="historial"><thead><tr><th>${titulo}</th><th class="num">Importe</th></tr></thead><tbody>
+      ${fila('Neto gravado de facturas (cuadro de ARCA)', d.gravado, true)}
+      ${conciliar(d, neto, tipo).map(x => fila(...x)).join('')}
+      ${fila(`${titulo} en Mi Track`, neto, true)}
+      ${fila(`${credito} de facturas (cuadro de ARCA)`, d.iva)}
+      ${d.ivaNC ? fila('IVA de notas de crédito', d.ivaNC) : ''}
+      ${d.aCuenta ? fila(tipo === 'C' ? 'Percepciones (pago a cuenta, no es costo)' : 'Percepciones y tributos (no es ingreso)', d.aCuenta) : ''}
+      </tbody></table></div>`;
+  };
+  $('control').innerHTML = elegido ? bloque('V', 'Ventas', 'Débito fiscal') + bloque('C', 'Compras', 'Crédito fiscal computable') : '<p>Todavía no hay comprobantes cargados.</p>';
 }
 
 function grafico(id, type, labels, datasets, extra) {
@@ -234,7 +259,9 @@ async function subirArchivo(input, tipo) {
     const pisa = r.meses.filter(m => state.datos.meses.some(x => x.cliente === nombre && x.periodo === m.periodo && x[campo] !== null));
     const rango = `${mesTxt(r.meses[0].periodo)} a ${mesTxt(r.meses[r.meses.length - 1].periodo)}`;
     if (pisa.length && !confirm(`El archivo trae ${r.cantidad} comprobantes (${rango}). Se van a reemplazar ${tipo === 'V' ? 'las ventas' : 'las compras'} de: ${pisa.map(m => mesTxt(m.periodo)).join(', ')}. ¿Seguimos?`)) return;
-    recibir(await servidor('guardarMeses', nombre, r.meses));
+    const nuevo = await servidor('guardarMeses', nombre, r.meses);
+    state.mesControl = r.meses[r.meses.length - 1].periodo;
+    recibir(nuevo);
     avisar(`${r.cantidad} comprobantes cargados: ${rango}.`);
   });
   input.value = '';
@@ -247,6 +274,7 @@ function iniciar() {
   $('sel-ejercicio').onchange = e => { state.anio = +e.target.value; render(); };
   $('chk-proyectar').onchange = render;
   $('form-hon').oninput = render;
+  $('ctl-mes').onchange = e => { state.mesControl = e.target.value; renderControl(anualDe(cliente(), state.anio, false)); };
   $('arch-V').onchange = e => subirArchivo(e.target, 'V');
   $('arch-C').onchange = e => subirArchivo(e.target, 'C');
 

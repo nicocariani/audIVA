@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const src = fs.readFileSync(path.join(__dirname, '../mi-track/Calculo.html'), 'utf8').replace(/<\/?script>/g, '');
-const M = vm.runInNewContext(src + ';({ESCALA_PERSONAS,ESCALA_SOCIEDADES,impuesto,periodosEjercicio,calcularAnual,simularHonorarios,buscarOptimo,resumirComprobantes,aNumero})', { Date });
+const M = vm.runInNewContext(src + ';({ESCALA_PERSONAS,ESCALA_SOCIEDADES,impuesto,periodosEjercicio,calcularAnual,simularHonorarios,buscarOptimo,conciliar,resumirComprobantes,aNumero})', { Date });
 const cerca = (a, b, tol = 1) => assert.ok(Math.abs(a - b) <= tol, `${a} ≠ ${b}`);
 
 test('escalas: montos fijos publicados', () => {
@@ -92,4 +92,15 @@ test('Libro IVA: percepciones no son costo; internos y municipales sí', () => {
 test('Libro IVA: el IVA no computable es costo', () => {
   const r = M.resumirComprobantes([cabLibro, ['2026-01-05', '1', '1210', '1', '105', '0', '0', '0', '0', '0', '0', '210']], 'C');
   assert.equal(r.meses[0].comprasNeto, 1105);
+});
+
+test('control: va del neto gravado de ARCA al total, sin diferencia', () => {
+  const cab = [...cabLibro, 'Importe No Gravado', 'Importe Exento', 'Total Neto Gravado', 'Importe IVA 21%'];
+  const r = M.resumirComprobantes([cab,
+    ['2026-01-05', '1', '1351', '1', '210', '10', '20', '5', '0', '80', '6', '210', '15', '5', '1000', '210'],
+    ['2026-01-06', '3', '-121', '1', '-21', '0', '0', '0', '0', '0', '0', '-21', '0', '0', '-100', '-21'],
+    ['2026-01-07', '11', '500', '1', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0']], 'C').meses[0];
+  assert.equal(r.detalleC.gravado, 1000); assert.equal(r.detalleC.iva, 210); assert.equal(r.detalleC.aCuenta, 30);
+  assert.equal(JSON.stringify(M.conciliar(r.detalleC, r.comprasNeto, 'C')),
+    '[["Notas de crédito (1)",-100],["No gravado y exento",20],["Facturas B y C (sin crédito fiscal)",500],["Impuestos internos, municipales y otros",91]]');
 });

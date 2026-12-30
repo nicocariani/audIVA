@@ -10,7 +10,8 @@ const HOJAS = {
   Clientes: ['cliente', 'tipo', 'mesCierre'],
   // null en ventas/compras = todavía no cargado (distinto de cero)
   Meses: ['cliente', 'periodo', 'ventasTotal', 'ventasNeto', 'comprasTotal', 'comprasNeto',
-          'sueldos', 'cargas', 'iibb', 'tasas', 'otros', 'origen', 'actualizado'],
+          'sueldos', 'cargas', 'iibb', 'tasas', 'otros', 'origen', 'actualizado',
+          'detalleV', 'detalleC'], // JSON con el desglose para controlar contra ARCA
   Ajustes: ['cliente', 'ejercicio', 'existencias', 'amortizaciones', 'intereses',
             'otrosResultados', 'ajusteImpositivo', 'quebrantos'],
 };
@@ -32,7 +33,15 @@ function include(nombre) {
 function _planilla_() {
   const props = PropertiesService.getScriptProperties();
   const id = props.getProperty('PLANILLA_ID');
-  if (id) return SpreadsheetApp.openById(id);
+  if (id) {
+    const ss = SpreadsheetApp.openById(id);
+    // Planillas creadas antes de sumar columnas: completa los encabezados
+    const sh = ss.getSheetByName('Meses'), n = HOJAS.Meses.length;
+    if (sh.getRange(1, n, 1, 1).getValues()[0][0] !== HOJAS.Meses[n - 1]) {
+      sh.getRange(1, 1, 1, n).setValues([HOJAS.Meses]);
+    }
+    return ss;
+  }
   const ss = SpreadsheetApp.create('Mi Track - Datos');
   Object.keys(HOJAS).forEach(n => {
     ss.insertSheet(n).getRange(1, 1, 1, HOJAS[n].length).setValues([HOJAS[n]]);
@@ -55,6 +64,7 @@ function _leer_(ss, nombre) {
         o[c] = v instanceof Date ? v.toISOString() : (v === '' ? null : v);
       });
       if ('periodo' in o) o.periodo = String(o.periodo);
+      ['detalleV', 'detalleC'].forEach(k => { if (o[k]) o[k] = JSON.parse(o[k]); });
       o.cliente = String(o.cliente === null ? '' : o.cliente);
       return o;
     })
@@ -70,7 +80,8 @@ function _guardar_(ss, nombre, claves, objetos) {
   objetos.forEach(o => {
     const previo = existentes[clave(o)];
     const final = Object.assign({}, previo, o);
-    const fila = HOJAS[nombre].map(c => final[c] === undefined || final[c] === null ? '' : final[c]);
+    const fila = HOJAS[nombre].map(c => final[c] === undefined || final[c] === null ? ''
+      : typeof final[c] === 'object' ? JSON.stringify(final[c]) : final[c]);
     const nro = previo ? previo._fila : sh.getLastRow() + 1;
     sh.getRange(nro, 1, 1, fila.length).setValues([fila]);
     existentes[clave(o)] = Object.assign(final, { _fila: nro });
@@ -135,6 +146,7 @@ function guardarMeses(cliente, meses) {
       if (!/^20\d\d(0[1-9]|1[0-2])$/.test(m.periodo)) throw new Error('Período inválido: ' + m.periodo);
       const o = { cliente: cliente, periodo: m.periodo, actualizado: new Date().toISOString() };
       CAMPOS_MES.forEach(k => { if (k in m) o[k] = _numero_(m[k]); });
+      ['detalleV', 'detalleC'].forEach(k => { if (m[k]) o[k] = JSON.stringify(m[k]); });
       if (m.origen) o.origen = String(m.origen);
       return o;
     }));

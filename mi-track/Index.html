@@ -12,7 +12,7 @@
   <header>
     <div>
       <div class="logo-title">Mi <span class="logo-iva">Track</span></div>
-      <div class="subtitle">Anual por cliente y honorarios</div>
+      <div class="subtitle">Anual por cliente y honorarios · versión 3</div>
     </div>
     <div class="header-right"><a id="link-planilla" target="_blank" rel="noopener" hidden>Ver planilla de datos</a></div>
   </header>
@@ -82,6 +82,12 @@
       </table>
       <div class="acciones"><button class="btn" id="guardar-gastos">Guardar gastos</button>
         <span class="campo">En IIBB cargá el impuesto determinado, no el saldo a pagar: las percepciones no están en compras. En "Otros" no repitas gastos que ya estén en las facturas.</span></div>
+    </div>
+    <div class="panel">
+      <h2>Control contra ARCA</h2>
+      <p>Compará el primer renglón con el "Total" de Información Consolidada del Libro IVA. Ese cuadro suma solo facturas; las notas de crédito ARCA las muestra aparte.</p>
+      <div class="campos"><label>Mes<select id="ctl-mes"></select></label></div>
+      <div class="charts-grid" id="control" style="margin-bottom:0"></div>
     </div>
     <form class="panel" id="form-ajustes">
       <h2>Ajustes del ejercicio</h2>
